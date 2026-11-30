@@ -2853,6 +2853,7 @@ vSlipWake = 0.0;
     installWindblownDrift(shared.windblownLeaf);
 
     // 所有地形區塊共用 4 種高度幾何，避免切塊後重複建立數百份相同頂點資料。
+    const terrainSharedGeometries: THREE.BufferGeometry[] = [];
     const terrainGeometries = [0, 1, 2, 3].map((height) => {
       // 每個地塊使用共享倒角岩台：頂面邊緣微圓、側壁略帶收分，
       // 不改變格子中心、邏輯高度或可放置範圍，避免方塊拼接感。
@@ -3842,6 +3843,8 @@ vSlipWake = 0.0;
       const buildVersion = ++terrainBuildVersion;
       terrainBaseReady = false;
       refreshBlackMistRevealMask(data.placed, data.mapMode === "expand");
+      for (const geometry of terrainSharedGeometries) geometry.dispose();
+      terrainSharedGeometries.length = 0;
       clearGroup(terrainRoot);
       terrainCellHeights.clear();
       terrainPickMeshes.length = 0;
@@ -5789,7 +5792,7 @@ vSlipWake = 0.0;
       if (grassCells.length) {
         // 彎曲漸尖的葉片取代圓錐草刺；四片葉組成一簇，並共用樹冠風場材質。
         // Nine-rail, ten-section grass blades have a cupped cross-section, raised midrib,
-        // slightly rolled edges and a tapered, wind-combed tip. One shared geometry still feeds one instanced batch.
+        // slightly rolled edges and a tapered, wind-combed tip. One shared geometry feeds spatially culled instanced batches.
         const bladeGeometry = new THREE.BufferGeometry();
         const bladeRows = [
           { y: 0.000, width: 0.031, x: 0.000, z: 0.000 },
@@ -5856,6 +5859,8 @@ vSlipWake = 0.0;
         bladeGeometry.setIndex(bladeIndices);
         bladeGeometry.computeVertexNormals();
         bladeGeometry.computeBoundingSphere();
+        bladeGeometry.userData.sharedGeometry = true;
+        terrainSharedGeometries.push(bladeGeometry);
         // Split meadow blades into the same 2×2-tile spatial chunks as the terrain.
         // This lets Three.js cull distant grass batches instead of submitting all 9,000 blades
         // whenever any corner of the meadow enters the camera frustum.
@@ -5870,6 +5875,7 @@ vSlipWake = 0.0;
           }
           chunkCells.push(cell);
         }
+        let grassBuildBatchCount = 0;
         for (const chunkCells of grassCellsByChunk.values()) {
           const grass = new THREE.InstancedMesh(
             bladeGeometry,
@@ -5914,7 +5920,10 @@ vSlipWake = 0.0;
                 0.025 + seed * 0.025, (seed - 0.5) * 0.065 + (blade - 1.5) * 0.008);
               grass.setColorAt(index, tint);
             }
-            if ((i & 1023) === 1023 && !(await yieldTerrainBuild(buildVersion))) return;
+            if (++grassBuildBatchCount >= 1024) {
+              grassBuildBatchCount = 0;
+              if (!(await yieldTerrainBuild(buildVersion))) return;
+            }
           }
           grass.instanceMatrix.needsUpdate = true;
           if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
@@ -10502,6 +10511,7 @@ vSlipWake = 0.0;
       apiRef.current = null;
       clearGroup(terrainRoot);
       for (const geometry of terrainGeometries) geometry.dispose();
+      for (const geometry of terrainSharedGeometries) geometry.dispose();
       for (const effect of installationRings) effect.material.dispose();
       for (const effect of buildFlashEffects) effect.material.dispose();
       clearGroup(buildingRoot);
