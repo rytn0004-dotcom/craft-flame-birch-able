@@ -319,6 +319,7 @@ export const Terrain3DMap = memo(function Terrain3DMap({ snapshotRef, apiRef }: 
     };
     const rings: any[] = [];
     const gems: any[] = [];
+    const grassLodMeshes: THREE.InstancedMesh[] = [];
     const waterRippleEntries: { x: number; z: number; phase: number; speed: number }[] = [];
     let waterRippleMesh: any = null;
     const waterGlintEntries: { x: number; z: number; phase: number; rot: number; scale: number }[] = [];
@@ -3846,6 +3847,7 @@ vSlipWake = 0.0;
       for (const geometry of terrainSharedGeometries) geometry.dispose();
       terrainSharedGeometries.length = 0;
       clearGroup(terrainRoot);
+      grassLodMeshes.length = 0;
       terrainCellHeights.clear();
       terrainPickMeshes.length = 0;
       blackMistEntries.length = 0;
@@ -3907,7 +3909,7 @@ vSlipWake = 0.0;
           for (let r = 0; r < TILE; r++) {
             for (let c = 0; c < TILE; c++) {
               addCell(tile.tc * TILE + c, tile.tr * TILE + r);
-              if (++cellBatchCount >= 8192) {
+              if (++cellBatchCount >= 2048) {
                 cellBatchCount = 0;
                 if (!(await yieldTerrainBuild(buildVersion))) return;
               }
@@ -3918,7 +3920,7 @@ vSlipWake = 0.0;
         for (let r = 0; r < ROWS; r++) {
           for (let c = 0; c < COLS; c++) {
             addCell(c, r);
-            if (++cellBatchCount >= 8192) {
+            if (++cellBatchCount >= 2048) {
               cellBatchCount = 0;
               if (!(await yieldTerrainBuild(buildVersion))) return;
             }
@@ -3937,7 +3939,7 @@ vSlipWake = 0.0;
         minZ = Math.min(minZ, cell.z - 0.5);
         maxX = Math.max(maxX, cell.x + 0.5);
         maxZ = Math.max(maxZ, cell.z + 0.5);
-        if (++boundsBatchCount >= 8192) {
+        if (++boundsBatchCount >= 2048) {
           boundsBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -3960,7 +3962,7 @@ vSlipWake = 0.0;
           edgeCellKeys.add(key);
           coastBandKeys.add(key);
         }
-        if (++edgeBatchCount >= 8192) {
+        if (++edgeBatchCount >= 2048) {
           edgeBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -3973,7 +3975,7 @@ vSlipWake = 0.0;
           const neighborKey = (gx + dc) + "," + (gy + dr);
           if (tileCells.has(neighborKey)) coastBandKeys.add(neighborKey);
         }
-        if (++coastBandBatchCount >= 8192) {
+        if (++coastBandBatchCount >= 2048) {
           coastBandBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -4171,7 +4173,7 @@ vSlipWake = 0.0;
       const transitionChunks = new Map<string, { byLowHeight: { x: number; z: number; rotation: number; seed: number; region: string }[][] }>();
       let transitionBatchCount = 0;
       for (const cell of lowHeightTransitionCells) {
-        if (++transitionBatchCount >= 4096) {
+        if (++transitionBatchCount >= 2048) {
           transitionBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -4245,7 +4247,7 @@ vSlipWake = 0.0;
         const descendingChunks = new Map<string, { byHighHeight: { x: number; z: number; rotation: number; seed: number; region: string }[][] }>();
         let descendingBatchCount = 0;
         for (const cell of highlandCells) {
-          if (++descendingBatchCount >= 4096) {
+          if (++descendingBatchCount >= 2048) {
             descendingBatchCount = 0;
             if (!(await yieldTerrainBuild(buildVersion))) return;
           }
@@ -4399,7 +4401,7 @@ vSlipWake = 0.0;
       };
       for (const cell of tileCellList) {
         if (biomeSeamCells.length >= 520) break;
-        if (++seamBatchCount >= 4096) {
+        if (++seamBatchCount >= 2048) {
           seamBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -4541,7 +4543,7 @@ vSlipWake = 0.0;
         let roadCellBatchCount = 0;
         for (const cell of cellsByHeight[0]) {
           if (!data.blocked.has(Math.floor(cell.x) + "," + Math.floor(cell.z))) roadCells.push(cell);
-          if (++roadCellBatchCount >= 8192) {
+          if (++roadCellBatchCount >= 2048) {
             roadCellBatchCount = 0;
             if (!(await yieldTerrainBuild(buildVersion))) return;
           }
@@ -5033,7 +5035,7 @@ vSlipWake = 0.0;
       const coastEdges: { x: number; z: number; h: number; dx: number; dz: number; rot: number; seed: number }[] = [];
       let coastEdgeBatchCount = 0;
       for (const cell of tileCellList) {
-        if (++coastEdgeBatchCount >= 4096) {
+        if (++coastEdgeBatchCount >= 2048) {
           coastEdgeBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -5521,7 +5523,7 @@ vSlipWake = 0.0;
         if (cell.h >= 2 && region === "limestone") limestoneHighlandCells.push(cell);
         if ((cell.h === 1 || cell.h === 2) && region === "moss") midMossCells.push(cell);
         if ((cell.h === 1 || cell.h === 2) && (region === "meadow" || region === "moss")) meadowMossMidCells.push(cell);
-        if (++ecologyIndexCount >= 8192) {
+        if (++ecologyIndexCount >= 2048) {
           ecologyIndexCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -5877,6 +5879,12 @@ vSlipWake = 0.0;
         }
         let grassBuildBatchCount = 0;
         for (const chunkCells of grassCellsByChunk.values()) {
+          // Stable world-seeded ordering keeps far LOD evenly distributed over every grass patch.
+          chunkCells.sort((a, b) => {
+            const seedA = Math.abs(Math.sin(a.x * 127.1 + a.z * 311.7) * 43758.5453) % 1;
+            const seedB = Math.abs(Math.sin(b.x * 127.1 + b.z * 311.7) * 43758.5453) % 1;
+            return seedA - seedB;
+          });
           const grass = new THREE.InstancedMesh(
             bladeGeometry,
             shared.grassBlade,
@@ -5928,6 +5936,22 @@ vSlipWake = 0.0;
           grass.instanceMatrix.needsUpdate = true;
           if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
           grass.computeBoundingSphere();
+          let grassCenterX = 0;
+          let grassCenterY = 0;
+          let grassCenterZ = 0;
+          for (const cell of chunkCells) {
+            grassCenterX += cell.x;
+            grassCenterY += groundTop(cell.h);
+            grassCenterZ += cell.z;
+          }
+          const grassCenterInv = 1 / Math.max(1, chunkCells.length);
+          grass.userData.lodCenterX = grassCenterX * grassCenterInv;
+          grass.userData.lodCenterY = grassCenterY * grassCenterInv;
+          grass.userData.lodCenterZ = grassCenterZ * grassCenterInv;
+          grass.userData.lodNearCount = grass.count;
+          grass.userData.lodFarCount = Math.max(1, Math.floor(grass.count * 0.68));
+          grass.userData.lodFar = false;
+          grassLodMeshes.push(grass);
           grass.castShadow = false;
           grass.receiveShadow = false;
           terrainRoot.add(grass);
@@ -8507,7 +8531,7 @@ vSlipWake = 0.0;
       const talusDebris: { x: number; y: number; z: number; scale: number; rot: number; tint: string }[] = [];
       let cliffBatchCount = 0;
       for (const cell of highlandCells) {
-        if (++cliffBatchCount >= 4096) {
+        if (++cliffBatchCount >= 2048) {
           cliffBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -9374,7 +9398,7 @@ vSlipWake = 0.0;
       const rampCells: { x: number; y: number; z: number; rot: number; level: number; rise: number }[] = [];
       let rampCellBatchCount = 0;
       for (const cell of highlandCells) {
-        if (++rampCellBatchCount >= 4096) {
+        if (++rampCellBatchCount >= 2048) {
           rampCellBatchCount = 0;
           if (!(await yieldTerrainBuild(buildVersion))) return;
         }
@@ -10237,7 +10261,7 @@ vSlipWake = 0.0;
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
       // 限制高 DPI 的基礎像素倍率，遇到持續掉幀時再由 render loop 動態降採樣。
-      baseRenderPixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
+      baseRenderPixelRatio = Math.min(window.devicePixelRatio || 1, 1.1);
       renderer.setPixelRatio(baseRenderPixelRatio);
       renderer.setSize(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight), false);
       renderer.shadowMap.enabled = true;
@@ -10326,6 +10350,7 @@ vSlipWake = 0.0;
     const renderInterval = 1000 / 60;
     let lastSnapshotAt = -Infinity;
     let lastAmbientUpdateAt = -Infinity;
+    let lastGrassLodUpdateAt = -Infinity;
     let cachedSnapshot: Terrain3DSnapshot | null = null;
     const render = (time: number) => {
       if (disposed) return;
@@ -10335,15 +10360,15 @@ vSlipWake = 0.0;
       lastRafAt = time;
       // 連續超過 19.5ms 才降解析度，避免單次載入尖峰造成畫質抖動；
       // 穩定 4 秒才逐步恢復，避免畫質在臨界效能附近反覆跳動。
-      if (rafDelta > 19.5) {
+      if (rafDelta > 18.2) {
         slowFrameStreak++;
         stableFrameStreak = 0;
-        if (slowFrameStreak >= 8 && renderQualityScale > 0.72) {
-          renderQualityScale = Math.max(0.72, Math.round((renderQualityScale - 0.07) * 100) / 100);
+        if (slowFrameStreak >= 6 && renderQualityScale > 0.68) {
+          renderQualityScale = Math.max(0.68, Math.round((renderQualityScale - 0.07) * 100) / 100);
           renderer.setPixelRatio(baseRenderPixelRatio * renderQualityScale);
           slowFrameStreak = 0;
         }
-      } else if (rafDelta < 18.5) {
+      } else if (rafDelta < 17.2) {
         slowFrameStreak = 0;
         stableFrameStreak++;
         if (stableFrameStreak >= 240 && renderQualityScale < 1) {
@@ -10421,6 +10446,23 @@ vSlipWake = 0.0;
       if (snapshotUpdated) {
         updateActors(data, time);
         updateEffects(data, time);
+      }
+      // Far chunks keep a deterministic 68% sample; close grass remains full-detail.
+      // Hysteresis avoids visible density popping when the camera drifts around the threshold.
+      if (time - lastGrassLodUpdateAt >= 320) {
+        lastGrassLodUpdateAt = time;
+        for (const grass of grassLodMeshes) {
+          const dx = camera.position.x - grass.userData.lodCenterX;
+          const dy = camera.position.y - grass.userData.lodCenterY;
+          const dz = camera.position.z - grass.userData.lodCenterZ;
+          const distanceSquared = dx * dx + dy * dy + dz * dz;
+          const wasFar = !!grass.userData.lodFar;
+          const far = distanceSquared > (wasFar ? 58 * 58 : 70 * 70);
+          if (far !== wasFar) {
+            grass.userData.lodFar = far;
+            grass.count = far ? grass.userData.lodFarCount : grass.userData.lodNearCount;
+          }
+        }
       }
       // 水面、燈光與黑霧提高至 30 FPS 更新，減少低頻矩陣跳動造成的閃爍感。
       if (time - lastAmbientUpdateAt >= 1000 / 30) {
