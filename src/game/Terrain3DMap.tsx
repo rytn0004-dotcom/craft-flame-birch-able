@@ -2471,8 +2471,9 @@ export const Terrain3DMap = memo(function Terrain3DMap({ snapshotRef, apiRef }: 
     installBarkRelief(shared.treeBark);
 
     // 草、花、樹冠與蘑菇共用頂點風場；每個實例只在 GPU 彎曲頂端，不逐物件跑動畫.
-    const installFoliageWind = (material: THREE.MeshStandardMaterial, cacheKey: string, slipResponse = 1, pressResponse = 0) => {
+    const installFoliageWind = (material: THREE.MeshStandardMaterial, cacheKey: string, slipResponse = 1, pressResponse = 0, lightGrassWind = false) => {
       material.onBeforeCompile = (shader) => {
+        if (lightGrassWind) shader.defines = { ...shader.defines, TIDE_LIGHT_GRASS_WIND: 1 };
         shader.uniforms.uFoliageTime = foliageWindUniform;
         shader.uniforms.uSlipPosition = slipWindUniforms.position;
         shader.uniforms.uSlipDirection = slipWindUniforms.direction;
@@ -2497,6 +2498,62 @@ vFoliageAltitude = 0.0;
 vWindRibbon = 0.0;
 vSlipWake = 0.0;
 #ifdef USE_INSTANCING
+#ifdef TIDE_LIGHT_GRASS_WIND
+        // Grass keeps the layered crosswind and ridge lift, but avoids several nested
+        // trigonometric fields on the densest instanced mesh.
+        float grassPhase = dot(instanceMatrix[3].xz, vec2(0.17, 0.13));
+        vFoliageAltitude = smoothstep(0.42, 1.52, instanceMatrix[3].y);
+        float grassMask = smoothstep(-0.28, 0.52, position.y);
+        vec2 grassDirection = normalize(vec2(0.86, 0.42));
+        vec2 grassCrossAxis = vec2(-0.24, 0.97);
+        float grassTravel = dot(instanceMatrix[3].xz, grassDirection);
+        float grassCross = dot(instanceMatrix[3].xz, grassCrossAxis);
+        float grassWave = sin(grassTravel * 0.082 - uFoliageTime * 0.72
+          + sin(grassCross * 0.073 - uFoliageTime * 0.18) * 1.4);
+        float grassSideWave = sin(grassCross * 0.095 - uFoliageTime * 0.66 + grassPhase);
+        float grassRidgeLift = smoothstep(-0.35, 0.82,
+          sin(grassTravel * 0.064 - uFoliageTime * 0.48 + sin(grassCross * 0.05) * 1.2))
+          * vFoliageAltitude;
+        float grassStrength = clamp(0.56 + grassWave * 0.22
+          + grassSideWave * 0.12 + grassRidgeLift * 0.16, 0.14, 1.12);
+        float grassTipMask = smoothstep(0.08, 0.9, position.y);
+        float grassFlutter = sin(uFoliageTime * 2.35 + grassPhase * 1.8 + position.y * 5.2);
+        transformed.x += (grassWave * 0.105 + grassSideWave * 0.018
+          + grassFlutter * 0.012 * grassTipMask + grassRidgeLift * 0.018) * grassMask;
+        transformed.z += (cos(uFoliageTime * 0.91 + grassPhase * 1.2 + position.y * 2.1)
+          + grassFlutter * 0.34 + grassRidgeLift * 0.35) * 0.048 * grassMask;
+        vFoliageGust = clamp(abs(grassWave) * 0.48 + grassRidgeLift * 0.36
+          + abs(grassSideWave) * 0.16, 0.0, 1.0);
+        float grassRibbonPhase = grassTravel * 0.29 - uFoliageTime * 2.05
+          + sin(grassCross * 0.09 - uFoliageTime * 0.5) * 0.62 + position.y * 1.2;
+        vWindRibbon = pow(max(0.0, 0.5 + 0.5 * sin(grassRibbonPhase)), 8.0)
+          * (0.38 + grassStrength * 0.54);
+        if (uSlipStrength > 0.001) {
+          vec2 grassSlipRelative = instanceMatrix[3].xz - uSlipPosition;
+          float grassSlipAlong = dot(grassSlipRelative, uSlipDirection);
+          vec2 grassSlipPerpendicular = vec2(-uSlipDirection.y, uSlipDirection.x);
+          float grassSlipSide = abs(dot(grassSlipRelative, grassSlipPerpendicular));
+          float grassSlipSideSign = sign(dot(grassSlipRelative, grassSlipPerpendicular));
+          float grassSlipWake = smoothstep(-12.5, -9.2, grassSlipAlong)
+            * (1.0 - smoothstep(-1.75, 0.2, grassSlipAlong))
+            * (1.0 - smoothstep(1.2, 4.4, grassSlipSide));
+          float grassSlipFront = exp(-pow(grassSlipAlong * 1.18, 2.0))
+            * (1.0 - smoothstep(2.35, 4.75, grassSlipSide)) * uSlipStrength * grassMask;
+          float grassSlipPressure = exp(-pow((grassSlipAlong + 3.1) * 0.34, 2.0))
+            * exp(-pow((grassSlipSide - 1.9) * 0.68, 2.0)) * uSlipStrength * grassMask;
+          vec2 grassSlipSideways = grassSlipPerpendicular * grassSlipSideSign;
+          float grassSlipCurl = sin(grassSlipAlong * 1.35 + grassPhase + uFoliageTime * 4.2);
+          transformed.xz += grassSlipSideways * (grassSlipFront * 0.048 + grassSlipPressure * 0.035)
+            - uSlipDirection * (grassSlipFront * 0.022 + grassSlipWake * 0.16)
+            + grassSlipPerpendicular * grassSlipCurl * grassSlipWake * 0.055;
+          transformed.y -= max(position.y, 0.0)
+            * (grassSlipWake * uSlipStrength * 0.88 + grassSlipFront * 0.12 + grassSlipPressure * 0.05);
+          transformed.y += sin(uFoliageTime * 5.0 + grassPhase) * grassSlipWake * 0.012;
+          vFoliageGust = max(vFoliageGust, clamp(grassSlipWake + grassSlipFront * 0.74, 0.0, 1.0));
+          vSlipWake = clamp(grassSlipWake * 0.72 + grassSlipFront * 0.84
+            + grassSlipPressure * 0.38, 0.0, 1.0);
+        }
+#else
         float foliagePhase = dot(instanceMatrix[3].xz, vec2(0.17, 0.13));
         // Higher terraces receive cleaner, stronger ridge gusts while low meadow plants stay sheltered.
         vFoliageAltitude = smoothstep(0.42, 1.52, instanceMatrix[3].y);
@@ -2613,6 +2670,7 @@ vSlipWake = 0.0;
         vSlipWake = clamp(slipGust * 0.72 + slipFront * 0.84
           + slipPressureHalo * 0.38, 0.0, 1.0);
         }
+#endif
 #endif`,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -2622,6 +2680,16 @@ vSlipWake = 0.0;
         shader.fragmentShader = shader.fragmentShader.replace(
           "#include <color_fragment>",
           `#include <color_fragment>
+#ifdef TIDE_LIGHT_GRASS_WIND
+          float grassWindLight = smoothstep(0.12, 0.96, vFoliageGust);
+          float grassRibbonLight = smoothstep(0.16, 0.9, vWindRibbon);
+          diffuseColor.rgb *= 1.0 + vec3(0.054, 0.082, 0.034) * grassWindLight;
+          diffuseColor.rgb += vec3(0.024, 0.068, 0.056) * grassWindLight
+            + vec3(0.038, 0.064, 0.035) * grassRibbonLight * 0.58;
+          diffuseColor.rgb = mix(diffuseColor.rgb,
+            diffuseColor.rgb * vec3(0.78, 1.08, 1.2) + vec3(0.012, 0.042, 0.052),
+            vSlipWake * 0.32);
+#else
           float windLightCatch = smoothstep(0.12, 0.96, vFoliageGust);
           float windTipFlash = pow(windLightCatch, 2.4) * (0.78 + 0.22 * sin(uFoliageTime * 4.2 + vFoliageGust * 5.0));
           diffuseColor.rgb *= 1.0 + vec3(0.054, 0.082, 0.034) * windLightCatch;
@@ -2646,7 +2714,8 @@ vSlipWake = 0.0;
             vSlipWake * 0.32);
           diffuseColor.rgb += vec3(0.045, 0.13, 0.16) * slipWakeGleam * 0.34;
           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.88, 0.98, 1.08)
-            + vec3(0.018, 0.038, 0.052), vFoliageAltitude * 0.34);`,
+            + vec3(0.018, 0.038, 0.052), vFoliageAltitude * 0.34);
+#endif`,
         );
       };
       material.customProgramCacheKey = () => `${cacheKey}-traveling-wind-ribbon-v5-slipwake-chromatic-recoil`;
@@ -2654,7 +2723,7 @@ vSlipWake = 0.0;
     installFoliageWind(shared.foliageWind, "tide-foliage-wind-v8-pressure-sweep");
     installFoliageWind(shared.treeCanopyWind, "tide-tree-canopy-gust-v4-pressure-sweep", 2.4);
     installFoliageWind(shared.grass, "tide-grass-stem-wind-v8-ridge-gust", 1.45, 0.34);
-    installFoliageWind(shared.grassBlade, "tide-grass-blade-wind-v11-ridge-gust", 2.35, 0.88);
+    installFoliageWind(shared.grassBlade, "tide-grass-blade-wind-v12-chunked-lite-wind", 2.35, 0.88, true);
     // 高地矮生草具有較硬的根部與較短的葉身：受高速尾流時側偏較小，但仍會有可見的壓低與回彈。
     installFoliageWind(shared.alpineBlade, "tide-alpine-rosette-wind-v2-pressure-sweep", 0.82, 0.48);
     installFoliageWind(shared.alpineBloom, "tide-alpine-frost-bloom-wind-v2-pressure-sweep", 1.12, 0.12);
@@ -5787,57 +5856,73 @@ vSlipWake = 0.0;
         bladeGeometry.setIndex(bladeIndices);
         bladeGeometry.computeVertexNormals();
         bladeGeometry.computeBoundingSphere();
-        const bladeCount = grassCells.length * 4;
-        const grass = new THREE.InstancedMesh(
-          bladeGeometry,
-          shared.grassBlade,
-          bladeCount,
-        );
-        const dummy = new THREE.Object3D();
-        const tint = new THREE.Color();
-        const meadowBladePalette = ["#477b56", "#68975b", "#91ad69", "#b8bd78", "#e1c88a", "#78a69a"];
-        const mossBladePalette = ["#3d6c77", "#4e806e", "#78a98a", "#9dba87", "#bacd99", "#86aeb0"];
-        for (let i = 0; i < grassCells.length; i++) {
-          const cell = grassCells[i];
-          const seed = Math.abs(Math.sin(cell.x * 127.1 + cell.z * 311.7) * 43758.5453) % 1;
-          for (let blade = 0; blade < 4; blade++) {
-            const index = i * 4 + blade;
-            const angle = seed * Math.PI * 2 + blade * (Math.PI * 2 / 4);
-            const radius = 0.08 + seed * 0.08;
-            dummy.position.set(
-              cell.x + Math.cos(angle) * radius,
-              groundTop(cell.h) + 0.012,
-              cell.z + Math.sin(angle) * radius,
-            );
-            dummy.rotation.set(
-              Math.cos(angle) * 0.11,
-              angle,
-              Math.sin(angle) * -0.11,
-            );
-            const mossPatch = terrainRegion(cell) === "moss";
-            const heightVariation = 0.72 + ((seed * 7.3 + blade * 0.31) % 1) * 0.52;
-            dummy.scale.set(
-              0.76 + seed * 0.34,
-              heightVariation + (mossPatch ? 0.08 : 0),
-              0.76 + seed * 0.34,
-            );
-            dummy.updateMatrix();
-            grass.setMatrixAt(index, dummy.matrix);
-            const bladePalette = mossPatch ? mossBladePalette : meadowBladePalette;
-            const paletteIndex = Math.floor(seed * bladePalette.length + blade * 1.7) % bladePalette.length;
-            tint.set(bladePalette[paletteIndex]);
-            // 固定種子再加入細微色相與明度漂移，讓同一草叢也有嫩葉、成熟葉與帶金葉尖。
-            tint.offsetHSL((seed - 0.5) * 0.028 + (blade - 1.5) * 0.003,
-              0.025 + seed * 0.025, (seed - 0.5) * 0.065 + (blade - 1.5) * 0.008);
-            grass.setColorAt(index, tint);
+        // Split meadow blades into the same 2×2-tile spatial chunks as the terrain.
+        // This lets Three.js cull distant grass batches instead of submitting all 9,000 blades
+        // whenever any corner of the meadow enters the camera frustum.
+        const grassChunkSize = TILE * 2;
+        const grassCellsByChunk = new Map<string, typeof grassCells>();
+        for (const cell of grassCells) {
+          const chunkKey = Math.floor(cell.x / grassChunkSize) + "," + Math.floor(cell.z / grassChunkSize);
+          let chunkCells = grassCellsByChunk.get(chunkKey);
+          if (!chunkCells) {
+            chunkCells = [];
+            grassCellsByChunk.set(chunkKey, chunkCells);
           }
+          chunkCells.push(cell);
         }
-        grass.instanceMatrix.needsUpdate = true;
-        if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
-        grass.computeBoundingSphere();
-        grass.castShadow = false;
-        grass.receiveShadow = false;
-        terrainRoot.add(grass);
+        for (const chunkCells of grassCellsByChunk.values()) {
+          const grass = new THREE.InstancedMesh(
+            bladeGeometry,
+            shared.grassBlade,
+            chunkCells.length * 4,
+          );
+          const dummy = new THREE.Object3D();
+          const tint = new THREE.Color();
+          const meadowBladePalette = ["#477b56", "#68975b", "#91ad69", "#b8bd78", "#e1c88a", "#78a69a"];
+          const mossBladePalette = ["#3d6c77", "#4e806e", "#78a98a", "#9dba87", "#bacd99", "#86aeb0"];
+          for (let i = 0; i < chunkCells.length; i++) {
+            const cell = chunkCells[i];
+            const seed = Math.abs(Math.sin(cell.x * 127.1 + cell.z * 311.7) * 43758.5453) % 1;
+            for (let blade = 0; blade < 4; blade++) {
+              const index = i * 4 + blade;
+              const angle = seed * Math.PI * 2 + blade * (Math.PI * 2 / 4);
+              const radius = 0.08 + seed * 0.08;
+              dummy.position.set(
+                cell.x + Math.cos(angle) * radius,
+                groundTop(cell.h) + 0.012,
+                cell.z + Math.sin(angle) * radius,
+              );
+              dummy.rotation.set(
+                Math.cos(angle) * 0.11,
+                angle,
+                Math.sin(angle) * -0.11,
+              );
+              const mossPatch = terrainRegion(cell) === "moss";
+              const heightVariation = 0.72 + ((seed * 7.3 + blade * 0.31) % 1) * 0.52;
+              dummy.scale.set(
+                0.76 + seed * 0.34,
+                heightVariation + (mossPatch ? 0.08 : 0),
+                0.76 + seed * 0.34,
+              );
+              dummy.updateMatrix();
+              grass.setMatrixAt(index, dummy.matrix);
+              const bladePalette = mossPatch ? mossBladePalette : meadowBladePalette;
+              const paletteIndex = Math.floor(seed * bladePalette.length + blade * 1.7) % bladePalette.length;
+              tint.set(bladePalette[paletteIndex]);
+              // Fixed world seed keeps the lush green, silver-moss and sunlit-gold accents stable.
+              tint.offsetHSL((seed - 0.5) * 0.028 + (blade - 1.5) * 0.003,
+                0.025 + seed * 0.025, (seed - 0.5) * 0.065 + (blade - 1.5) * 0.008);
+              grass.setColorAt(index, tint);
+            }
+            if ((i & 1023) === 1023 && !(await yieldTerrainBuild(buildVersion))) return;
+          }
+          grass.instanceMatrix.needsUpdate = true;
+          if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
+          grass.computeBoundingSphere();
+          grass.castShadow = false;
+          grass.receiveShadow = false;
+          terrainRoot.add(grass);
+        }
 
         // 風梳莎草：以五片不同高度、不同弧度的狹葉組成獨立草簇，打破單一闊葉草的重複輪廓。
         // 一份細分葉片幾何由 InstancedMesh 重複使用，仍沿用同一套 GPU 風場與高速尾流彎折。
@@ -8699,7 +8784,7 @@ vSlipWake = 0.0;
         cliffMesh.receiveShadow = true;
         bandMesh.receiveShadow = true;
         upperBandMesh.receiveShadow = true;
-        capMesh.castShadow = true;
+        capMesh.castShadow = false;
         capMesh.receiveShadow = true;
         terrainRoot.add(cliffMesh, bandMesh, upperBandMesh, capMesh);
       }
@@ -8898,7 +8983,7 @@ vSlipWake = 0.0;
         }
         ribs.instanceMatrix.needsUpdate = true;
         if (ribs.instanceColor) ribs.instanceColor.needsUpdate = true;
-        ribs.castShadow = true;
+        ribs.castShadow = false;
         ribs.receiveShadow = true;
         terrainRoot.add(ribs);
       }
@@ -8936,9 +9021,9 @@ vSlipWake = 0.0;
         supports.instanceMatrix.needsUpdate = true;
         supportCaps.instanceMatrix.needsUpdate = true;
         if (supports.instanceColor) supports.instanceColor.needsUpdate = true;
-        supports.castShadow = true;
+        supports.castShadow = false;
         supports.receiveShadow = true;
-        supportCaps.castShadow = true;
+        supportCaps.castShadow = false;
         supportCaps.receiveShadow = true;
         terrainRoot.add(supports, supportCaps);
       }
@@ -8964,7 +9049,7 @@ vSlipWake = 0.0;
         }
         fragments.instanceMatrix.needsUpdate = true;
         if (fragments.instanceColor) fragments.instanceColor.needsUpdate = true;
-        fragments.castShadow = true;
+        fragments.castShadow = false;
         fragments.receiveShadow = true;
         terrainRoot.add(fragments);
       }
